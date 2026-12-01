@@ -576,18 +576,20 @@ class App: AppCenterApplication {
         // Needs the AX runloop `BackgroundWork.start()` created, so it cannot go with the launch-time setup.
         AxObserverRegistry.shared.startRecoveryTicks()
         CliEvents.observe()
-        App.sparkleDelegate = SparkleDelegate()
-        App.updaterController = SPUStandardUpdaterController(
-            startingUpdater: false,
-            updaterDelegate: App.sparkleDelegate!,
-            userDriverDelegate: nil)
-        #if DEBUG
-        if !Preferences.qaPristine && !QaLifecycle.enabled {
+        if !LicenseManager.shared.grantsFullAccess {
+            App.sparkleDelegate = SparkleDelegate()
+            App.updaterController = SPUStandardUpdaterController(
+                startingUpdater: false,
+                updaterDelegate: App.sparkleDelegate!,
+                userDriverDelegate: nil)
+            #if DEBUG
+            if !Preferences.qaPristine && !QaLifecycle.enabled {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { App.updaterController?.startUpdater() }
+            }
+            #else
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { App.updaterController?.startUpdater() }
+            #endif
         }
-        #else
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { App.updaterController?.startUpdater() }
-        #endif
         PreferencesEvents.initialize()
         #if DEBUG
         BenchmarkRunner.startIfNeeded()
@@ -677,7 +679,7 @@ extension App: NSApplicationDelegate {
         }
         LicenseManager.shared.onStateChanged = { state in
             Menubar.refreshLicenseMenuItems()
-            if !LicenseManager.shared.isMocked {
+            if !LicenseManager.shared.grantsFullAccess, !LicenseManager.shared.isMocked {
                 syncLicenseCookie(state: state)
                 ProTransitionManager.shared.onLicenseStateChanged()
             }
@@ -691,7 +693,7 @@ extension App: NSApplicationDelegate {
         #if DEBUG
         // The QA launch never initializes persisted licensing: its in-memory state must neither read nor
         // alter the real license, and it must not schedule a revalidation that can later replace the mock.
-        if CommandLine.arguments.contains("--mock-pro") {
+        if !LicenseManager.shared.grantsFullAccess, CommandLine.arguments.contains("--mock-pro") {
             LicenseManager.shared.mockProUser()
         } else {
             LicenseManager.shared.initialize()
@@ -711,7 +713,7 @@ extension App: NSApplicationDelegate {
     }
 
     private func handleCustomUrl(_ url: URL) {
-        guard url.host == "activate",
+        guard !LicenseManager.shared.grantsFullAccess, url.host == "activate",
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let licenseKey = components.queryItems?.first(where: { $0.name == "license_key" })?.value,
               !licenseKey.isEmpty else {

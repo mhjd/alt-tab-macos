@@ -401,8 +401,8 @@ final class AppearancePane {
         AppearanceTab.labelTheme,
         AppearanceTab.labelShortcutStyle,
         AppearanceTab.labelPreviewSelectedWindow,
-        ProBadgeView.proLabel,
-    ] + AppearanceStylePreference.allCases.map { $0.localizedString }
+    ] + (LicenseManager.shared.grantsFullAccess ? [] : [ProBadgeView.proLabel])
+      + AppearanceStylePreference.allCases.map { $0.localizedString }
       + AppearanceSizePreference.allCases.map { $0.localizedString }
       + AppearanceThemePreference.allCases.map { $0.localizedString }
       + ShortcutStylePreference.allCases.map { $0.localizedString }
@@ -600,7 +600,7 @@ final class ShortcutOverrideSegmented: ShortcutOverrideBinding {
         self.refreshBadge = refreshBadge
         segmented = LabelAndControl.makeSegmentedControl(
             Preferences.indexToName(baseName, 0), cases, segmentWidth: segmentWidth, extraAction: nil)
-        badgeOverlay = attachBadge?(segmented)
+        badgeOverlay = LicenseManager.shared.grantsFullAccess ? nil : attachBadge?(segmented)
         if let overlay = badgeOverlay {
             overlay.badge.onWindowKeyChanged = { [weak segmented] in
                 guard let segmented, let refreshBadge else { return }

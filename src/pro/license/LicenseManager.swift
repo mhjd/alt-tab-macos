@@ -20,7 +20,8 @@ class LicenseManager {
             clock: SystemClock(),
             keychain: keychain,
             api: RemoteLicenseClient(baseUrl: Endpoints.licenseApiBaseUrl, keychain: keychain),
-            defaults: UserDefaults(suiteName: defaultsSuiteName)!
+            defaults: UserDefaults(suiteName: defaultsSuiteName)!,
+            grantsFullAccess: true
         )
     }()
 
@@ -41,6 +42,7 @@ class LicenseManager {
     let keychain: Keychain
     let api: LicenseAPI
     let defaults: UserDefaults
+    let grantsFullAccess: Bool
 
     /// Called whenever `state` changes (including the initial `initialize()` assignment).
     /// Production wires this up in App.swift to refresh Menubar, sync Sparkle cookie, and notify ProTransitionManager.
@@ -107,6 +109,7 @@ class LicenseManager {
     }
 
     var trialStartDate: Date? {
+        guard !grantsFullAccess else { return nil }
         #if DEBUG
         if hasMockedLicense { return mockedTrialStartDate }
         #endif
@@ -137,14 +140,20 @@ class LicenseManager {
         return clock.now >= trialEndDate
     }
 
-    init(clock: Clock, keychain: Keychain, api: LicenseAPI, defaults: UserDefaults) {
+    init(clock: Clock, keychain: Keychain, api: LicenseAPI, defaults: UserDefaults, grantsFullAccess: Bool = false) {
         self.clock = clock
         self.keychain = keychain
         self.api = api
         self.defaults = defaults
+        self.grantsFullAccess = grantsFullAccess
     }
 
     func initialize() {
+        if grantsFullAccess {
+            onBeforeProUnlock()
+            state = .pro
+            return
+        }
         state = computeState()
         scheduleAsyncRevalidationIfNeeded()
     }
@@ -160,6 +169,7 @@ class LicenseManager {
     /// Called after the switcher and input handlers exist, with the permission gate still satisfied.
     /// Reads and refreshes never start a trial; a saved start is immutable even after revocation or expiry.
     func onAppBecameUsable(accessibility: PermissionStatus, screenRecording: PermissionStatus) {
+        guard !grantsFullAccess else { return }
         guard PermissionFlow.isComplete(accessibility: accessibility, screenRecording: screenRecording) else { return }
         appIsUsable = true
         startTrialIfNeeded()
@@ -253,6 +263,7 @@ class LicenseManager {
     }
 
     func computeState() -> LicenseState {
+        if grantsFullAccess { return .pro }
         #if DEBUG
         if hasMockedLicense { return mockedTrialStartDate.map(trialState) ?? state }
         #endif
@@ -290,6 +301,7 @@ class LicenseManager {
     }
 
     func revalidateWithServer() {
+        guard !grantsFullAccess else { return }
         guard let licenseKey = keychain.value(account: Self.keychainKeyAccount),
               let instanceId = keychain.value(account: Self.keychainInstanceAccount) else { return }
         api.validate(licenseKey, instanceId: instanceId) { [weak self] result in

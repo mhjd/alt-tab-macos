@@ -415,7 +415,7 @@ class SettingsWindow: NSWindow {
         let logo = setupLogo(sidebarContainer)
         setupSearchField(sidebarContainer, below: logo)
         setupQuitButton(sidebarContainer)
-        setupUpgradeButton(sidebarContainer)
+        if !LicenseManager.shared.grantsFullAccess { setupUpgradeButton(sidebarContainer) }
         setupSidebarTable(sidebarContainer)
         // Match macOS System Settings: Tab cycles between the search field and the sidebar
         // table only. The nextValidKeyView overrides on these two subclasses keep AppKit's
@@ -533,7 +533,8 @@ class SettingsWindow: NSWindow {
             // too far in.
             sidebarScrollView.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
             sidebarScrollView.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
-            sidebarScrollView.bottomAnchor.constraint(equalTo: upgradeButton.topAnchor, constant: -10),
+            sidebarScrollView.bottomAnchor.constraint(
+                equalTo: (LicenseManager.shared.grantsFullAccess ? quitButton : upgradeButton).topAnchor, constant: -10),
         ])
     }
 
@@ -1126,7 +1127,7 @@ class SettingsWindow: NSWindow {
     }
 
     func showUpgradeView() {
-        guard !isShowingUpgradeView else { return }
+        guard !LicenseManager.shared.grantsFullAccess, !isShowingUpgradeView else { return }
         isShowingUpgradeView = true
         sidebarTableView.deselectAll(nil)
         selectedSectionId = nil
@@ -1167,6 +1168,7 @@ class SettingsWindow: NSWindow {
     }
 
     func refreshUpgradeButton() {
+        guard !LicenseManager.shared.grantsFullAccess else { return }
         upgradeButton.refreshTitle()
     }
 
@@ -1254,6 +1256,7 @@ extension SettingsWindow: NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        guard !LicenseManager.shared.grantsFullAccess else { return }
         // Trial day count is baked into `LicenseManager.state` and only recomputed on reassignment.
         // Refresh before the user reads the upgrade button / upgrade tab so the day count is current.
         LicenseManager.shared.refreshState()

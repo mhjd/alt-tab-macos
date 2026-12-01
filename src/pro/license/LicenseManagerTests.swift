@@ -61,6 +61,28 @@ final class LicenseManagerTests: XCTestCase {
         manager.onAppBecameUsable(accessibility: .granted, screenRecording: .granted)
     }
 
+    func testFullAccessRestoresPreferencesAndIgnoresExpiredTrialAndLicense() {
+        setupTrial(daysAgo: 100)
+        setupActivatedLicense(variantId: "pro")
+        defaults.set(false, forKey: "lastValidationResult")
+        defaults.set(0, forKey: "lastValidation")
+        let savedTrialStart = defaults.double(forKey: "trialStartDate")
+        manager = LicenseManager(clock: clock, keychain: keychain, api: api, defaults: defaults, grantsFullAccess: true)
+        var restoredPreferences = false
+        manager.onBeforeProUnlock = { restoredPreferences = true }
+        manager.onStateChanged = { _ in XCTAssertTrue(restoredPreferences) }
+        manager.initialize()
+        becomeUsable()
+        clock.advance(days: 365)
+        manager.refreshState()
+        manager.revalidateWithServer()
+        XCTAssertTrue(manager.isProAvailable)
+        XCTAssertFalse(manager.isProLocked)
+        XCTAssertNil(manager.trialStartDate)
+        XCTAssertEqual(defaults.double(forKey: "trialStartDate"), savedTrialStart)
+        XCTAssertTrue(api.validateCalls.isEmpty)
+    }
+
     func testSetupReadsAndRelaunchNeverStartOrExpireATrial() {
         manager.initialize()
         clock.advance(days: 100)

@@ -22,8 +22,7 @@ class ShortcutsWhenActiveSheet: SheetWindow {
         labelFocus, labelPrevious, labelCancel,
         labelSearch, labelSearchHint,
         labelClose, labelMinDemin, labelFullscreen, labelQuit, labelHideShow,
-        ProBadgeView.proLabel,
-    ]
+    ] + (LicenseManager.shared.grantsFullAccess ? [] : [ProBadgeView.proLabel])
 
     override func makeContentView() -> NSView {
         let focusWindowShortcut = TableGroupView.Row(leftTitle: Self.labelFocus,
@@ -59,6 +58,7 @@ class ShortcutsWhenActiveSheet: SheetWindow {
     }
 
     private func addProBadgeToLeftLabel(_ rowInfo: TableGroupView.RowInfo) {
+        guard !LicenseManager.shared.grantsFullAccess else { return }
         // Anchor the badge to the row's left label. Don't cast to a concrete view type: the label used
         // to be an `NSTextField` but `TableGroupView.makeText` now returns a `LightLabel` (an `NSView`),
         // and the old `as? NSTextField` silently failed that cast, dropping the badge. We only need

@@ -460,15 +460,14 @@ class AppearanceTab: NSObject {
         })
         wrapAppearanceSizeProLockIntercept(sizeControl)
         sizeControlRef = sizeControl
-        let autoOverlay = addProBadgeToAutoSegment(sizeControl)
-        autoSegmentOverlayRef = autoOverlay
-        // AppKit re-resolves segment label/background colors on window-key transitions but doesn't
-        // notify our overlay subviews. Hook the badge's own key-state observer to trigger our
-        // resync (which calls `needsDisplay` on the icon/label so their `colorProvider`-driven
-        // `viewWillDraw` picks up the new state).
-        autoOverlay.badge.onWindowKeyChanged = { [weak sizeControl] in
-            guard let sizeControl else { return }
-            refreshAutoSegmentAppearance(sizeControl)
+        if !LicenseManager.shared.grantsFullAccess {
+            let autoOverlay = addProBadgeToAutoSegment(sizeControl)
+            autoSegmentOverlayRef = autoOverlay
+            // AppKit re-resolves segment colors without notifying the overlay subviews.
+            autoOverlay.badge.onWindowKeyChanged = { [weak sizeControl] in
+                guard let sizeControl else { return }
+                refreshAutoSegmentAppearance(sizeControl)
+            }
         }
         table.addRow(leftText: AppearanceTab.labelSize,
             rightViews: [sizeControl, makeOverrideIcon("appearanceSizeOverride")])
@@ -545,11 +544,13 @@ class AppearanceTab: NSObject {
         })
         wrapShortcutStyleProLockIntercept(control, proIndex: proIndex)
         shortcutStyleControlRef = control
-        let shortcutStyleOverlay = addProBadgeToShortcutStyleSegment(control, proIndex: proIndex)
-        shortcutStyleSegmentOverlayRef = shortcutStyleOverlay
-        shortcutStyleOverlay.badge.onWindowKeyChanged = { [weak control] in
-            guard let control else { return }
-            refreshShortcutStyleSegmentAppearance(control)
+        if !LicenseManager.shared.grantsFullAccess {
+            let shortcutStyleOverlay = addProBadgeToShortcutStyleSegment(control, proIndex: proIndex)
+            shortcutStyleSegmentOverlayRef = shortcutStyleOverlay
+            shortcutStyleOverlay.badge.onWindowKeyChanged = { [weak control] in
+                guard let control else { return }
+                refreshShortcutStyleSegmentAppearance(control)
+            }
         }
         table.addRow(leftText: AppearanceTab.labelShortcutStyle,
             rightViews: [control, makeOverrideIcon("shortcutStyleOverride")])
@@ -659,6 +660,7 @@ class AppearanceTab: NSObject {
     }
 
     static func addProBadgesToStyleButtons(_ stackView: NSStackView) {
+        guard !LicenseManager.shared.grantsFullAccess else { return }
         for (index, view) in stackView.arrangedSubviews.enumerated() {
             guard index > 0, let buttonView = view as? ImageTextButtonView else { continue }
             let badge = ProBadgeView()
