@@ -49,19 +49,21 @@ class Windows {
     private static var shouldRestoreDefaultSelectionOnSearchClear = false
 
     static func shouldDisplay(_ window: Window) -> Bool {
-        window.shouldShowTheUser && Search.matches(window, query: (SwitcherSession.current?.searchQuery ?? ""))
+        guard window.shouldShowTheUser else { return false }
+        guard let query = SwitcherSession.current?.searchQuery, !query.isEmpty else { return true }
+        return Search.relevance(for: window, query: query) > 0
     }
 
     static func updateSearchQuery(_ query: String) {
-        let previousTrimmedQuery = Search.normalizedQuery(SwitcherSession.current?.searchQuery ?? "")
-        let newTrimmedQuery = Search.normalizedQuery(query)
-        SwitcherSession.current?.searchQuery = query
         guard let session = SwitcherSession.current else {
             shouldSelectBestMatchOnSearchChange = false
             shouldRestoreDefaultSelectionOnSearchClear = false
             sort()
             return
         }
+        let previousTrimmedQuery = session.searchQuery.normalized.text
+        session.searchQuery = query.isEmpty ? .empty : SearchQuery(query)
+        let newTrimmedQuery = session.searchQuery.normalized.text
         if previousTrimmedQuery != newTrimmedQuery {
             if newTrimmedQuery.isEmpty {
                 shouldRestoreDefaultSelectionOnSearchClear = !previousTrimmedQuery.isEmpty
@@ -124,7 +126,7 @@ class Windows {
                 ApplicationRepresentativeCandidate(id: $0.id,
                     isCurrentAttention: $0.cgWindowId == currentWid,
                     isLastAttention: $0.cgWindowId == lastAttendedWid,
-                    isMainWindow: $0.isMainWindow, lastFocusOrder: $0.lastFocusOrder,
+                    isMainWindow: $0.isMainWindow, lastFocusOrder: AttentionEngine.switcherOrder($0),
                     creationOrder: $0.creationOrder)
             }
             let stableId = SwitcherSession.current?.representativeByPid[pid]
@@ -278,11 +280,28 @@ class Windows {
             restoreDefaultOnSearchClear: shouldRestoreDefaultSelectionOnSearchClear,
             bestMatchOnSearchChange: shouldSelectBestMatchOnSearchChange,
             currentWindowIsDrawn: currentWindowIsDrawn(),
-            previousWindowWhileConfirming: AttentionEngine.previousWindowWhileConfirming.flatMap { previous in
-                guard let window = byWindowId[previous.wid], window.application.pid == previous.process.pid else { return nil }
-                return window.id
-            },
+            previousWindowWhileConfirming: previousWindowWhileConfirming,
             removalFallback: session.removalFallback)
+    }
+
+    static var switchOrigin: WindowIdentity? {
+        guard let first = firstRankedWindow, first.process.pid == Applications.frontmostPid else { return nil }
+        return first
+    }
+
+    private static var firstRankedWindow: WindowIdentity? {
+        guard let first = list.first, first.lastFocusOrder == 0, !first.isMinimized, !first.isPhantom,
+              !first.isTabbed, let wid = first.cgWindowId else { return nil }
+        let pid = first.application.pid
+        return WindowIdentity(process: ProcessGeneration(pid: pid, generation: AttentionEngine.generation(of: pid)), wid: wid)
+    }
+
+    private static var previousWindowWhileConfirming: String? {
+        if let previous = AttentionEngine.previousWindowWhileConfirming, let window = byWindowId[previous.wid],
+           window.application.pid == previous.process.pid { return window.id }
+        guard let origin = FocusIntents.shared.returnWindow(frontPid: Applications.frontmostPid, pressedAt: SwitcherSession.current?.openingPress),
+              origin == firstRankedWindow else { return nil }
+        return list.first?.id
     }
 
     private static func currentWindowIsDrawn() -> Bool {
@@ -319,7 +338,7 @@ class Windows {
         return list.map {
             SelectionWindow(id: $0.id,
                             visible: shouldDisplay($0),
-                            lastFocusOrder: $0.lastFocusOrder,
+                            lastFocusOrder: AttentionEngine.switcherOrder($0),
                             isMinimized: $0.isMinimized,
                             isWindowlessApp: $0.isWindowlessApp,
                             appearedAfterSummon: !(presentAtSummon?.contains($0.id) ?? true))
@@ -484,19 +503,17 @@ class Windows {
     }
 
     private static func sort() {
-        // Raw, as `shouldDisplay` passes it: smart-case reads its uppercase letters, and `Search` caches per raw query.
-        let query = SwitcherSession.current?.searchQuery ?? ""
-        let normalizedQuery = Search.normalizedQuery(query)
+        let query = SwitcherSession.current?.searchQuery ?? .empty
         let shortcutIndex = (SwitcherSession.current?.shortcutIndex ?? 0)
         // Hoisted once per sort: locals are captured by the comparator closure so each of the
         // O(n log n) comparisons reads them directly.
-        let searchActive = !normalizedQuery.isEmpty
+        let searchActive = !query.isEmpty
         let windowlessAtEnd = Preferences.showWindowlessApps(shortcutIndex) == .showAtTheEnd
         let hiddenAtEnd = Preferences.showHiddenWindows(shortcutIndex) == .showAtTheEnd
         let minimizedAtEnd = Preferences.showMinimizedWindows(shortcutIndex) == .showAtTheEnd
         let sortType = orderSortType(Preferences.windowOrder(shortcutIndex))
         // Precompute each window's ordering facts once (O(n) Search calls), then sort on the snapshots.
-        let facts = Dictionary(uniqueKeysWithValues: list.map { (ObjectIdentifier($0), orderWindow($0, query, searchActive)) })
+        let facts = Dictionary(uniqueKeysWithValues: list.map { (ObjectIdentifier($0), orderWindow($0, query)) })
         list.sort {
             WindowOrderResolver.isOrderedBefore(
                 facts[ObjectIdentifier($0)]!, facts[ObjectIdentifier($1)]!,
@@ -508,12 +525,13 @@ class Windows {
         }
     }
 
-    private static func orderWindow(_ window: Window, _ query: String, _ searchActive: Bool) -> OrderWindow {
-        OrderWindow(
+    private static func orderWindow(_ window: Window, _ query: SearchQuery) -> OrderWindow {
+        let relevance = Search.relevance(for: window, query: query)
+        return OrderWindow(
             state: window.state,
             app: window.application.state,
-            searchMatches: searchActive ? Search.matches(window, query: query) : false,
-            searchRelevance: searchActive ? Search.relevance(for: window, query: query) : 0)
+            searchMatches: relevance > 0,
+            searchRelevance: relevance)
     }
 
     private static func orderSortType(_ p: WindowOrderPreference) -> OrderSortType {
@@ -598,7 +616,7 @@ class Windows {
     /// **A window exact attention evidence named before ordinary discovery completed.** The WindowServer row
     /// supplies physical state while AX acquisition catches up.
     ///
-    /// **Only for a window a click, AltTab, or an app focus notification named.** Retaining every unresolved WindowServer
+    /// **Only for a window AltTab or an app focus notification named.** Retaining every unresolved WindowServer
     /// row was tried and reverted: a healthy app fails to resolve a wid constantly, because a background
     /// native tab exposes no AX window element at all, and tracking those made them look already-tracked to
     /// the inactive-tab brute force, which then never went looking for them. A tab group came back with one
@@ -693,7 +711,7 @@ class Windows {
     }
 
     /// Exact attention named this window, so it is shown on that evidence rather than waiting for AX
-    /// acquisition. This covers a click, AltTab's own target, and the app's focus notification. Admission
+    /// acquisition. This covers AltTab's own target and the app's focus notification. Admission
     /// only: it does not move the window order.
     static func promoteAttentionEvidence(_ wid: CGWindowID) {
         let representativeWid = WindowSurfaceInventory.representativeWid(wid)
@@ -807,7 +825,7 @@ class Windows {
                 w.application.focusedWindow = nil
             }
             if let wid = w.cgWindowId {
-                Applications.invalidateWindowStateReads([wid])
+                Applications.cancelWindowStateRead(wid)
                 AxObserverRegistry.noteTrackedElement(pid: w.application.pid, wid: wid, element: nil)
                 byWindowId.removeValue(forKey: wid)
                 windowsPendingFocusPromotion.removeValue(forKey: wid)

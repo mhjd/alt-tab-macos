@@ -451,6 +451,9 @@ struct TrackedWindowState: Equatable {
     struct Carried: Equatable {
         /// Leading move-discovery attempts, including those whose asynchronous admission has not landed yet.
         var moveDiscoveryAt = [CGWindowID: TimeInterval]()
+        /// A merge can leave the old frames frozen at different sizes as the windows leave their Space.
+        var standaloneSpaceDepartures = [CGWindowID: TimeInterval]()
+        var newTabBarObservedAt = [CGWindowID: TimeInterval]()
         /// Wids the WindowServer took OFF screen (an 816) and has not put back yet. It exists to tell the two
         /// meanings of an order-in apart: a RAISE of a window that was on screen all along (Cmd+`), versus a
         /// RE-SHOW of one that had left it (Space switch, fullscreen exit, un-hide). Only the first is a focus
@@ -493,6 +496,8 @@ struct TrackedWindowState: Equatable {
         /// joined another Space first, which is what a fullscreen transition looks like. Only the Space it is
         /// leaving tells them apart.
         var untrackedJoinedSpace = [CGWindowID: UInt64]()
+        /// Non-nil from the leading edge until the debounced Space reconciliation.
+        var deferredSpaceJoins: Set<CGWindowID>?
         /// Per Space, the most recent unpaired JOIN and LEAVE — the raw material of the handover edge. Two tables rather
         /// than one because the halves race: whichever lands first waits here for the other, so the pairing is
         /// order-independent by construction (the `HandoverOrder` fuzz axis keeps both directions honest).
@@ -979,8 +984,20 @@ enum ReducerInput: Equatable {
 
     // timer checks firing
     case holdReleaseCheck(wid: CGWindowID, attempt: Int)                                     // `checkHoldRelease`
-    case dragOutCheck(wid: CGWindowID, previousRepWid: CGWindowID, attempt: Int)             // `checkDragOut`
+    case dragOutCheck(wid: CGWindowID, previousRepWid: CGWindowID, attempt: Int, attendedWid: CGWindowID? = nil)
     case standaloneTabCheck(wid: CGWindowID, siblingWid: CGWindowID, attempt: Int)
+}
+
+extension BatchCoalescer where Key == CGWindowID {
+    func invalidate(for input: ReducerInput) {
+        // Focus supersedes visibility but carries no fullscreen state. The Space's final read
+        // can be the last opportunity to learn it, even when the window is already visible.
+        if case .attentionCommitted = input {
+            invalidate(input.invalidatedWindowStateReads, retryInFlight: true)
+        } else {
+            invalidate(input.invalidatedWindowStateReads)
+        }
+    }
 }
 
 extension ReducerInput {

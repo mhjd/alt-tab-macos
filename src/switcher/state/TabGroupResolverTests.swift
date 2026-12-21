@@ -20,6 +20,13 @@ final class TabGroupResolverTests: XCTestCase {
 
     // MARK: - A. geometryGroups
 
+    func testHeldWindowLeavingFullscreenCannotBecomeAnotherWindowsTab() {
+        let visible = tw(wid: 882, position: CGPoint(x: 180, y: 180), spaceIds: [1], isOrderedIn: true)
+        var moving = tw(wid: 881, position: CGPoint(x: 140, y: 220), spaceIds: [38, 1], isFullscreen: true)
+        moving.isHeld = true
+        XCTAssertEqual(TabGroupResolver.geometryGroups([visible, moving]), [])
+    }
+
     func testConfirmedVisiblePlusSpacelessIsAGroup() {
         // an AX-confirmed group (visible carries its `tabbedSiblingWids`) whose tab switch left a sibling
         // Space-less: geometry re-links it. This is the "pop-in" case geometry exists to catch.
@@ -697,6 +704,21 @@ final class TabGroupResolverTests: XCTestCase {
         let n = TabGroupResolver.matchSiblings(active: active, axTitles: ["~", "vim"],
             sameAppWindows: [active, twin, named] + tabs)
         XCTAssertEqual(n.matchedWids, [140])
+    }
+
+    func testTabSwitchDoesNotClaimAnotherVisibleWindowThroughAnOldLinkOrDuplicateTitle() {
+        let links: [CGWindowID] = [161, 162, 166]
+        let active = tw(wid: 161, position: CGPoint(x: 80, y: 600), title: "Recents", tabbedSiblingWids: links,
+                        isOrderedIn: true, tabCount: 3, tabGroupToken: 404)
+        let other = tw(wid: 166, position: CGPoint(x: 80, y: 80), title: "Recents", isTabbed: true,
+                       tabbedSiblingWids: links, isOrderedIn: true, tabCount: 3, tabGroupToken: 428)
+        let outgoing = tw(wid: 163, position: active.position, spaceIds: [], title: "Recents", tabGroupToken: 404)
+        for isNew in [false, true] {
+            let result = TabGroupResolver.matchSiblings(active: active, axTitles: Array(repeating: "Recents", count: 3),
+                sameAppWindows: [active, other, outgoing], activeIsNewlyDiscovered: isNew)
+            XCTAssertEqual(result.matchedWids, [163])
+            XCTAssertEqual(result.toUntabWids, [166])
+        }
     }
 
     func testStabilityDoesNotKeepMembersReadInAnotherTabGroup() {

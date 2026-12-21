@@ -131,7 +131,8 @@ func SLPSPostEventRecordTo(_ psn: UnsafeMutablePointer<ProcessSerialNumber>, _ b
 /// content (#5381, #5900), and the down must have a matching up so clients such as SDL do not keep
 /// a pending focus click that suppresses mouse confinement. See WindowFocusEventSpecs.md.
 func makeKeyWindow(_ psn: inout ProcessSerialNumber, _ wid: CGWindowID) {
-    WindowFocusEvent.post(windowId: wid) { bytes in
+    let leftButtonDown = CGEventSource.buttonState(.combinedSessionState, button: .left)
+    WindowFocusEvent.post(windowId: wid, leftButtonDown: leftButtonDown) { bytes in
         SLPSPostEventRecordTo(&psn, bytes)
     }
 }
@@ -168,7 +169,7 @@ func SLSRegisterConnectionNotifyProc(_ cid: CGSConnectionID, _ proc: CGSConnecti
 /// `SLSStopNotificationsForWindows` (dlsym'd on macOS 26), so dropping a wid from the next call is the only
 /// unsubscribe there is.
 @_silgen_name("SLSRequestNotificationsForWindows") @discardableResult
-func SLSRequestNotificationsForWindows(_ cid: CGSConnectionID, _ windowList: UnsafeMutablePointer<CGWindowID>, _ windowCount: Int32) -> CGError
+func SLSRequestNotificationsForWindows(_ cid: CGSConnectionID, _ windowList: UnsafeMutablePointer<CGWindowID>?, _ windowCount: Int32) -> CGError
 
 // MARK: - WindowServer window query (batched snapshot — see windowserver/WindowServerQuery.swift)
 //

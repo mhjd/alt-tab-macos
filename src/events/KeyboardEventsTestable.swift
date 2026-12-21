@@ -2,6 +2,10 @@ import ShortcutRecorder
 import Carbon.HIToolbox.Events
 
 class KeyboardEventsTestable {
+    // macOS 27.3 can deliver a release past a press waiting at the HID tap (F-14).
+    // Route the pair together, passing releases straight through even for Escape.
+    static let escapeTapMask = [CGEventType.keyDown, .keyUp].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+
     static var globalShortcutsIds: [String: Int] {
         var ids = [String: Int]()
         (0..<Preferences.maxShortcutCount).forEach { ids[Preferences.indexToName("nextWindowShortcut", $0)] = $0 }
@@ -106,8 +110,8 @@ enum DismissalInput {
             cancel()
             return false
         }
-        // The gate takes no focus, so AltTab can be the app receiving the Escape meant to close it.
-        if event.type == .keyDown && event.keyCode == kVK_Escape { Day15HardGatePopover.dismissOnEscape() }
+        // A nonactivating popover can be visible while AltTab is still discarding switcher input.
+        if event.type == .keyDown && event.keyCode == kVK_Escape { ProPromptPopover.dismissOnEscape() }
         Logger.debug { "discarded key during switcher dismissal" }
         return true
     }
@@ -125,7 +129,7 @@ func handleKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ ke
                          _ recordedPress: @autoclosure () -> ModifierReleaseLog.SwitchPress? = nil, timestamp physicalTimestamp: UInt64? = nil,
                          modifier: ModifierReleaseLog.ModifierChange? = nil) -> Bool {
     // The Escape absorption tap can consume the key before NSEvent dismissal monitors see it.
-    if keyCode == UInt32(kVK_Escape) { Day15HardGatePopover.dismissOnEscape() }
+    if keyCode == UInt32(kVK_Escape) { ProPromptPopover.dismissOnEscape() }
     let timestamp = keyCode != nil && SwitcherSession.isActive ? (physicalTimestamp ?? event?.cgEvent?.timestamp) : nil
     var delivery = ModifierReleaseLog.LocalDelivery.ordinary
     if let keyCode, let modifiers, let timestamp {
@@ -186,7 +190,7 @@ private func logKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?,
 /// already cycled, so the release commits one tile past what was asked and every alt-tab from then on
 /// ping-pongs against a window the user never picked, seen live. Run again after the loop, for a session this
 /// very event opened with the modifier already back up.
-private func settleLostHoldRelease(_ recordedHoldRelease: Bool = false) {
+func settleLostHoldRelease(_ recordedHoldRelease: Bool = false) {
     guard let session = SwitcherSession.current else { return }
     ControlsTab.shortcuts[Preferences.indexToName("holdShortcut", session.shortcutIndex)]?
         .settleLostRelease(recordedHoldRelease)
@@ -212,15 +216,28 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
                                       _ modifier: ModifierReleaseLog.ModifierChange?, _ pressedAt: DispatchTime?) -> Bool {
     let owner: SwitcherSession?
     if case .command = delivery { owner = SwitcherSession.current } else { owner = nil }
+    let beforeOpening = (modifier?.timestamp ?? .max) < (SwitcherSession.current?.openingPress?.uptimeNanoseconds ?? 0)
     var someShortcutTriggered = false
     for shortcut in ControlsTab.shortcuts.values {
         if let owner, SwitcherSession.current !== owner { return someShortcutTriggered }
-        if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && shortcut.shouldTrigger() {
+        // Only the hold needs earlier transitions to recognize its next release. Matching a
+        // modifier event against Tab would mark it up and stop the new session's repeat.
+        if beforeOpening && !shortcut.id.hasPrefix("holdShortcut") { continue }
+        // Releasing Command after ⌘M can restore the exact Shift chord. Update repeat
+        // state on release, but navigate only when a bound modifier was pressed.
+        var canTrigger = !beforeOpening
+        if shortcut.scope == .local && shortcut.shortcut.keyCode == .none {
+            guard let modifier else { continue }
+            canTrigger = modifier.pressed & shortcut.shortcut.carbonModifierFlags != 0
+        }
+        if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && canTrigger && shortcut.shouldTrigger() {
             let previous = SwitcherSession.current?.selectedTarget
             if case let .command(target, _) = delivery, let action = WindowCommandAction(rawValue: shortcut.id) {
                 if let target { ShortcutActions.executeWindowCommand(action, target: target, isARepeat: isARepeat) }
             } else {
+                let opening = !SwitcherSession.isActive
                 shortcut.executeAction(isARepeat, pressedAt)
+                if opening { SwitcherSession.current?.openingPress = pressedAt }
             }
             if case .ordinary = delivery, let session = SwitcherSession.current, session.selectedTarget != previous {
                 ModifierReleaseLog.didNavigate(to: session.selectedTarget, at: timestamp, modifier: modifier)
@@ -233,9 +250,25 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
         shortcut.stopRepeatIfUp()
     }
     if owner == nil || SwitcherSession.current === owner { settleLostHoldRelease(recordedHoldRelease) }
+    if shortcutState == .up, let session = SwitcherSession.current, globalId == session.shortcutIndex {
+        recheckHoldAfterKeyUp(session)
+    }
     // TODO if we manage to move all keyboard listening to the background thread, we'll have issues returning this boolean
     // this function uses many objects that are also used on the main-thread. It also executes the actions
     // we'll have to rework this whole approach. Today we rely on somewhat in-order events/actions
     // special attention should be given to SwitcherSession.current which is being set when executing the nextWindowShortcut action
     return someShortcutTriggered
+}
+
+/// Once Tab is up the repeat timer stops. In V-01 the modifier flags lagged by 1.4s.
+/// The physical sample and a late key-up may describe the same release.
+func recheckHoldAfterKeyUp(_ session: SwitcherSession) {
+    session.holdReleaseRecheck?.cancel()
+    let recheck = DispatchWorkItem { [weak session, index = session.shortcutIndex] in
+        guard let session, session === SwitcherSession.current, session.shortcutIndex == index else { return }
+        session.holdReleaseRecheck = nil
+        settleLostHoldRelease()
+    }
+    session.holdReleaseRecheck = recheck
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2), execute: recheck)
 }

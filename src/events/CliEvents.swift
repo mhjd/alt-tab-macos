@@ -89,7 +89,7 @@ class CliServer {
                         appName: $0.application.localizedName,
                         appBundleId: $0.application.bundleIdentifier,
                         spaceIndexes: $0.spaceIndexes,
-                        lastFocusOrder: $0.lastFocusOrder,
+                        lastFocusOrder: AttentionEngine.switcherOrder($0),
                         creationOrder: $0.creationOrder,
                         isTabbed: $0.isTabbed,
                         isHidden: $0.isHidden,
@@ -105,6 +105,11 @@ class CliServer {
         #if DEBUG
         if rawValue == "--qa-state" {
             return qaState()
+        }
+        if rawValue == "--qa-repeat-selection" {
+            let selected = SwitcherSession.current.flatMap { $0.gridIsPresented ? $0.selectedIndex : nil }
+            let walkable = selected.map { Windows.list.dropFirst($0 + 1).filter(Windows.shouldDisplay).count } ?? 0
+            return QaRepeatSelection(selectedIndex: selected, walkable: walkable)
         }
         if let reply = QaLifecycle.command(rawValue) { return reply }
         if rawValue.hasPrefix("--qa-defer-repaints=") {
@@ -164,6 +169,13 @@ class CliServer {
             Logger.info { "QA: muting ax destroys for \(pids.isEmpty ? "no pids" : "\(pids.sorted())")" }
             return noOutput
         }
+        if rawValue == "--qa-defer-modifiers" {
+            KeyboardEvents.deferredModifiersForQA = []
+            return noOutput
+        }
+        if rawValue == "--qa-deliver-modifiers" {
+            return KeyboardEvents.deliverDeferredModifiersForQA()
+        }
         // **Fault injection: hold the main thread for a while.** Takes milliseconds, and returns before the
         // stall starts so the caller can post events into it. Keyboard events keep arriving throughout — the
         // Carbon hotkeys queue on the main run loop, the `.flagsChanged` tap keeps running on its own thread
@@ -191,7 +203,7 @@ class CliServer {
             return noOutput
         }
         if rawValue.hasPrefix("--focusUsingLastFocusOrder="),
-           let lastFocusOrder = Int(rawValue.dropFirst("--focusUsingLastFocusOrder=".count)), let window = (Windows.list.first { $0.lastFocusOrder == lastFocusOrder }) {
+           let lastFocusOrder = Int(rawValue.dropFirst("--focusUsingLastFocusOrder=".count)), let window = (Windows.list.first { AttentionEngine.switcherOrder($0) == lastFocusOrder }) {
             window.focus()
             return noOutput
         }
@@ -256,7 +268,8 @@ class CliServer {
                 spaceIndexes: w.spaceIndexes,
                 spaceIsBorrowed: w.spaceIsBorrowed,
                 screenId: w.screenId as String?,
-                lastFocusOrder: w.lastFocusOrder,
+                lastFocusOrder: AttentionEngine.switcherOrder(w),
+                confirmedFocusOrder: w.lastFocusOrder,
                 creationOrder: w.creationOrder,
                 focusedAt: w.focusedAt,
                 position: w.position,
@@ -304,6 +317,11 @@ class CliServer {
             layout: renderedLayout(),
             tracking: TrackingTelemetryRecorder.state.summary(),
             pendingWork: AXCallScheduler.shared.pendingCallCount + CGSCallScheduler.pendingCallCount)
+    }
+
+    private struct QaRepeatSelection: Codable {
+        let selectedIndex: Int?
+        let walkable: Int
     }
 
     private static func windowControlsWid() -> CGWindowID? {
@@ -546,6 +564,7 @@ class CliServer {
         var spaceIsBorrowed: Bool
         var screenId: String?
         var lastFocusOrder: Int
+        var confirmedFocusOrder: Int
         var creationOrder: Int
         var focusedAt: TimeInterval
         var position: CGPoint?
@@ -595,7 +614,7 @@ class CliClient {
                 return args[1]
             }
             #if DEBUG
-            if args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1].hasPrefix("--qa-mark=") {
+            if args[1] == "--qa-state" || args[1] == "--qa-repeat-selection" || args[1] == "--qa-telemetry" || args[1].hasPrefix("--qa-mark=") {
                 return args[1]
             }
             #endif

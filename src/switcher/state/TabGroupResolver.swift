@@ -406,7 +406,8 @@ enum TabGroupResolver {
         // fullscreen — which is how a second fullscreen window annexed the first's tabs and, through the
         // membership union, its active too (rec26 live capture: a 14-member group across two real windows,
         // reproduced as `testSecondFullscreenWindowNeverSwallowsTheFirstsGroup`).
-        background = background.filter { !settledOnAnotherWindowsSpace($0, among: members, visible: visible) }
+        // A held window leaving fullscreen can briefly own both Spaces before it is ordered in again (T-24).
+        background = background.filter { $0.spaceIds.count <= 1 && !settledOnAnotherWindowsSpace($0, among: members, visible: visible) }
         // ...nor a tab whose SUCCESSOR is standing right here. This is the same "it belongs to another
         // window" rule as the line above, but keyed on the handover rather than the Space — and it reaches
         // the case that one cannot, where the two windows SHARE a Space (see `belongsToTheWindowThatReplacedIt`).
@@ -640,6 +641,11 @@ enum TabGroupResolver {
         var remainingTitles = axTitles
         if let i = remainingTitles.firstIndex(of: active.title) { remainingTitles.remove(at: i) }
         let zeroSizedMergeWids = zeroSizedMergeClaim(active, remainingTitles, sameAppWindows)
+        // A geometry link can point at the wrong Finder window while its inactive tabs still have old frames.
+        // Once both windows name distinct tab bars, a visible member cannot be borrowed through that link.
+        let claimable = sameAppWindows.filter {
+            !(($0.isOrderedIn || hasGenuineSpace($0)) && wasReadInAnotherTabGroup($0, active))
+        }
         // The geometry rule's twin, on this path (#6146): with a same-frame window on another Space, unlinked
         // Space-less tabs could be either window's. A title shared by more of them than this window lists
         // names none of them; they stay unlinked until each is selected and reads its own window's group.
@@ -651,7 +657,7 @@ enum TabGroupResolver {
         var matchedWids = [CGWindowID]()
         var matchedTitles = [String]()
         for title in remainingTitles {
-            let candidates = sameAppWindows.filter { s in
+            let candidates = claimable.filter { s in
                 s.wid != active.wid && s.title == title
                     && !matchedWids.contains(s.wid)
                     // Only a window that is PLAUSIBLY an inactive tab can be claimed: already tabbed,
@@ -724,7 +730,7 @@ enum TabGroupResolver {
             var unfilledTitles = remainingTitles
             for t in matchedTitles { if let i = unfilledTitles.firstIndex(of: t) { unfilledTitles.remove(at: i) } }
             for title in unfilledTitles {
-                let candidates = sameAppWindows.filter { s in
+                let candidates = claimable.filter { s in
                     s.wid != active.wid && s.title == title && !matchedWids.contains(s.wid)
                         // Same fullscreen Space invariant as the first pass. The size gate is NOT a
                         // substitute for it: that argument assumes the ACTIVE is windowed, and it isn't when
@@ -794,7 +800,7 @@ enum TabGroupResolver {
         // An on-screen representative is protected on this indirect claim too: it may be a detached window
         // whose old background tabs still carry the group's token. A new-tab creation keeps the outgoing
         // representative through the handover, as on the direct token claim above.
-        let tokenGroupWids = sameAppWindows.filter { s in
+        let tokenGroupWids = claimable.filter { s in
             s.wid != active.wid && !matchedWids.contains(s.wid)
                 && s.tabbedSiblingWids?.contains(where: { tokenWids.contains($0) }) == true
                 && (activeIsNewlyDiscovered || s.isTabbed || !s.isOrderedIn)

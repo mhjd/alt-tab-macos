@@ -10,8 +10,12 @@ final class SwitcherSession {
     static var current: SwitcherSession? {
         didSet { if current !== oldValue { ModifierReleaseLog.trackWindowCommands(in: current) } }
     }
+    /// The tap timestamp of the opening shortcut. Carbon can start a new session before
+    /// main receives the previous session’s queued modifier changes (#6210).
+    var openingPress: DispatchTime?
     /// The physical press whose input or hotkey callback must catch up before release can commit.
     var pendingReleaseKeyDown: UInt64?
+    var holdReleaseRecheck: DispatchWorkItem?
     static var isActive: Bool { current != nil }
     /// The shortcut index of the currently-active session, or 0 when no session is active.
     /// Used by every per-shortcut effective preference read in `Appearance`, `TileView`, etc.
@@ -148,7 +152,7 @@ final class SwitcherSession {
     var visibleWindowCountAtSummon: Int?
     /// Keeps one-per-app tiles from changing identity while discovery, grouping and search settle.
     var representativeByPid = [pid_t: String]()
-    var searchQuery: String = ""
+    var searchQuery = SearchQuery.empty
     /// Where the pointer was at the press, in Quartz coordinates. The cursor scopes filter against it for the
     /// whole session: read again at a repaint, it would follow the pointer onto the switcher's own tiles.
     let cursorAtSummon = CGEvent(source: nil)?.location
@@ -163,6 +167,8 @@ final class SwitcherSession {
     private static let maxPreviewFrames = 10
     /// A preview capture can outlive dismissal. Its identifier does not retain the old session or its images.
     lazy var previewCaptureId = UUID()
+    /// Only this selection can open a missing preview when its image or keyboard focus arrives.
+    var pendingPreviewId: CGWindowID?
     /// each frame with the area its capture covered (`Window.capturedArea`)
     private var previewFrames = [CGWindowID: (contents: CALayerContents, area: CGRect?)]()
     private var previewFramesLru = [CGWindowID]() // most recently used last

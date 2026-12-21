@@ -5,7 +5,7 @@ import Cocoa
 /// `WindowSurfaceInventory`; native tabs are grouped into logical destinations by `TabGroups`.
 class Window {
     private static var globalCreationCounter = Int.zero
-    private typealias FocusTarget = (wid: CGWindowID, pid: pid_t, element: AXUIElement?, isMinimized: Bool)
+    private typealias FocusTarget = (wid: CGWindowID, pid: pid_t, element: AXUIElement?, isMinimized: Bool, returningToSibling: Bool)
 
     /// **The single backing record for every fact the reducer owns** (`TrackedWindow`), held as ONE value so
     /// the bridge moves it whole: `TrackedWindowStateBridge.modelWindow` reads it and `adopt(_:)` takes the
@@ -23,6 +23,7 @@ class Window {
     /// etc. — so call sites stay unchanged without per-property boilerplate on this class.
     var state: WindowState {
         var s = tracked.storedWindowState
+        s.lastFocusOrder = AttentionEngine.switcherOrder(self)
         s.isTabbed = isTabbed
         s.isPhantom = isPhantom
         s.isHeldVisibleForTab = cgWindowId.map { Windows.windowsHeldVisibleForTab.contains($0) } ?? false
@@ -265,7 +266,7 @@ class Window {
             // a thumbnail-scale refresh must not downgrade the sharp full-res frame the Preview may be
             // showing; the thumbnail only serves as the instant placeholder before the full-res fetch lands
             if cgWindowId.flatMap({ SwitcherSession.current?.hasPreviewFrame($0) }) != true {
-                PreviewPanel.updateIfShowing(cgWindowId, screenshot, shownArea)
+                PreviewPanel.captureArrived(cgWindowId, screenshot, shownArea)
             }
         }
     }
@@ -396,12 +397,14 @@ class Window {
             // as cross-Space ran SLSSpaceSetFrontPSN on the CURRENT Space, re-fronting the previous app and
             // undoing the raise while the window stayed key (#5586, the Slack-after-sleep variant).
             // The window order is NOT moved here. It moves when the OS reports the focus (#6055).
-            let generation = FocusIntents.shared.request(wid: cgWindowId!, pid: application.pid)
+            let generation = FocusIntents.shared.request(wid: cgWindowId!, pid: application.pid, origin: Windows.switchOrigin)
             Windows.promoteAttentionEvidence(cgWindowId!)
             let targetMaybeCrossSpace = !self.spaceIds.isEmpty && !self.spaceIds.contains(originSpaceId)
             let originFrontPid = targetMaybeCrossSpace
                 ? NSWorkspace.shared.frontmostApplication.flatMap(Applications.knownPid) : nil
-            let target: FocusTarget = (cgWindowId!, application.pid, axUiElement, self.isMinimized)
+            let returningToSibling = FocusIntentPolicy.returningToSibling(cgWindowId!, application.pid,
+                frontPid: Applications.frontmostPid, focusedWid: application.focusedWindow?.cgWindowId)
+            let target: FocusTarget = (cgWindowId!, application.pid, axUiElement, self.isMinimized, returningToSibling)
             BackgroundWork.accessibilityCommandsQueue.addOperation { [weak self] in
                 self?.applyFocus(target, generation, originSpaceId, originFrontPid, onFronted)
             }
@@ -410,6 +413,8 @@ class Window {
 
     /// Focusing another app's window reliably takes the steps below. The public APIs alone don't move key
     /// focus across apps (macOS 14 downgraded NSRunningApplication.activate to an advisory "request").
+    ///   0. Restore a minimized window. When dragging back to another window of a background app,
+    ///      select that window before activation so AppKit does not restore the drag source (FX-36).
     ///   1. _SLPSSetFrontProcessWithOptions fronts the process + the target window (passing the wid raises
     ///      only that window, not all the app's windows). For a cross-Space target it also makes macOS switch
     ///      to a Space showing it. The global front clobbers the front process of other Spaces where the app
@@ -431,15 +436,21 @@ class Window {
     private func applyFocus(_ target: FocusTarget, _ generation: FocusGeneration, _ originSpaceId: CGSSpaceID, _ originFrontPid: pid_t?, _ onFronted: @escaping () -> Void) {
         guard FocusIntents.shared.mayProceed(generation) else { return }
         #if DEBUG
-        if FocusIntents.shared.consumeRefusalForQa() { return refusedForQa(target.wid, target.pid) }
+        if FocusIntents.shared.consumeRefusalForQa() { return refusedForQa(target.wid, target.pid, generation) }
         #endif
         if target.isMinimized, let element = target.element {
             try? element.setAttribute(kAXMinimizedAttribute, false)
         }
-        // Step 0 is the only step that blocks BEFORE this operation has touched the screen, so a supersede
-        // caught here owes nothing. Repairing on this exit was measured useless (2026-09-09): the re-front lands
-        // while macOS is still animating the window out of the Dock, and the restore draws over it afterwards.
+        // A repair during the Dock restore animation is drawn over when the window finishes restoring.
         guard FocusIntents.shared.mayProceed(generation) else { return }
+        if target.returningToSibling, let element = target.element,
+           CGEventSource.buttonState(.combinedSessionState, button: .left) {
+            guard FocusIntents.shared.mayProceed(generation) else { return }
+            if (try? element.setAttribute(kAXMainAttribute, true)) != nil {
+                FocusIntents.shared.noteReordered(generation)
+            }
+            guard FocusIntents.shared.mayProceed(generation) else { return repairIfSuperseded(generation, target.wid) }
+        }
         var psn = ProcessSerialNumber()
         GetProcessForPID(target.pid, &psn)
         _SLPSSetFrontProcessWithOptions(&psn, target.wid, SLPSMode.userGenerated.rawValue)
@@ -449,15 +460,15 @@ class Window {
         restoreOriginSpaceFront(originSpaceId, originFrontPid, target.pid)
         repairIfSuperseded(generation, target.wid)
         guard FocusIntents.shared.mayProceed(generation) else { return }
-        hearWhereFocusLanded(target.pid)
+        hearWhereFocusLanded(target.pid, generation)
         verifyNotCovered(target, generation)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
             WindowThumbnails.previewSelectedIfNeeded()
         }
     }
 
-    private func hearWhereFocusLanded(_ pid: pid_t) {
-        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(pid) }
+    private func hearWhereFocusLanded(_ pid: pid_t, _ generation: FocusGeneration) {
+        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(pid, generation) }
     }
 
     /// Steps 1 to 3 can all report success and still leave the previous app's window over the target (#6064).
@@ -535,9 +546,9 @@ class Window {
 
     #if DEBUG
     /// The operation still asks where focus landed, as a real one the OS ignored would.
-    private func refusedForQa(_ wid: CGWindowID, _ pid: pid_t) {
+    private func refusedForQa(_ wid: CGWindowID, _ pid: pid_t, _ generation: FocusGeneration) {
         Logger.info { "QA: refused the focus of #\(wid)" }
-        hearWhereFocusLanded(pid)
+        hearWhereFocusLanded(pid, generation)
     }
     #endif
 
@@ -598,7 +609,7 @@ class Window {
         _SLPSSetFrontProcessWithOptions(&psn, intent.wid, SLPSMode.userGenerated.rawValue)
         makeKeyWindow(&psn, intent.wid)
         Logger.debug { "focus repair: re-asserting #\(intent.wid) over the late \(wid)" }
-        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(intent.pid) }
+        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(intent.pid, intent.generation) }
     }
 
     /// The AX title, or the WindowServer's read live when AX has none. Called OFF-main, next to the AX read
